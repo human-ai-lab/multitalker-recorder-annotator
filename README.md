@@ -12,13 +12,10 @@ your own machine.
   to the sample and each iPad's clock drift is corrected.
 - **Optional labels**: a distraction-free participant screen where people tap an emotion while they speak.
 - **Tools**: align and merge tracks, draft speech and overlap regions, attach labels to speech segments.
-<<<<<<< HEAD
-- **Optional AI participant**: include a voice AI (ChatGPT, Gemini Live or any other) in the conversation
-  and record its voice and what it said on the same timeline.
-=======
 - **Transcribe**: a browser page with a playable waveform per speaker, where you type what was said in
   three scripts (漢字, よみがな, romaji) and mark the pitch accent of every mora.
->>>>>>> main
+- **Optional AI participant**: include a voice AI (ChatGPT, Gemini Live or any other) in the conversation
+  and record its voice and what it said on the same timeline.
 
 | Mode | Hardware | Output |
 |---|---|---|
@@ -137,22 +134,37 @@ table, with the volume fixed. Put an iPad named **AI** (quick chip) 20–30 cm f
 usual. Nothing else is needed. The AI track also picks up the people nearby, and the consumer app applies its
 own echo cancellation and turn-taking, which you can't control.
 
-**Laptop**: the AI's sound is taken before it reaches the speaker, so the AI track has no room noise.
-1. Install [BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole) and the extras:
-   `.venv/bin/pip install -r requirements-ai.txt`.
-2. Audio MIDI Setup → **+** → *Create Multi-Output Device* with your speakers + BlackHole 2ch. Make it the
-   system output, so you still hear the AI and BlackHole gets a copy.
-3. Audio MIDI Setup → **+** → *Create Aggregate Device* with BlackHole 2ch + the built-in microphone (tick *Drift
-   Correction* on the mic). Inputs 1–2 are then BlackHole and input 3 is the mic.
-4. With `server.py` running, in a second terminal:
-   ```bash
-   .venv/bin/python -m tools.loopback --list
-   .venv/bin/python -m tools.loopback --device "Aggregate Device" --ai-ch 1,2 --mic-ch 3
-   ```
-   It appears on the admin page as `ai` (*laptop loopback*) and starts and stops with every session.
-5. Open the agent (chatgpt.com voice mode, gemini.google.com Live, a desktop app, …) on the laptop and let it
-   use the laptop mic, or a mic in the middle of the table. Keep the laptop near the admin device so its mic
-   hears the sync chirp.
+**Laptop**: the agent runs in a browser on a laptop, and its sound is copied before it reaches the speaker, so
+the AI track has no room noise. The picture:
+
+```
+ browser (ChatGPT / Gemini) ──sound──► BlackHole ──┐
+                                                    ├─► tools.loopback ──► your server ──► ai.wav
+ laptop microphone (hears the chirp) ───────────────┘
+```
+
+*Setup, once (Mac, about 5 minutes):*
+1. `brew install blackhole-2ch` and restart the Mac. Then `.venv/bin/pip install -r requirements-ai.txt`.
+2. Open **Audio MIDI Setup** and click **+** twice:
+   - **Create Multi-Output Device**: tick your speakers and BlackHole 2ch. Select it as the Mac's sound output
+     (so you still hear the AI).
+   - **Create Aggregate Device**: tick BlackHole 2ch and the built-in microphone, with *Drift Correction* ticked
+     on the microphone. Name it "AI Capture".
+3. Test it: `.venv/bin/python -m tools.loopback --check`. Play a video in the browser while it listens. It
+   prints a ✓ or ✗ for the AI sound and the microphone, and says what to fix.
+
+*Every session:*
+1. Start `server.py`, and in a second terminal run `.venv/bin/python -m tools.loopback` (leave it open). It finds
+   the Aggregate Device itself and shows up on the admin page as **ai**, "laptop loopback".
+2. On the admin page choose **AI agent → Laptop** and type the agent's name.
+3. Open the agent (chatgpt.com voice mode, gemini.google.com Live, …) in that laptop's browser. Put the laptop
+   in the middle of the table, where its microphone hears both the room and the sync chirp.
+4. Slide to start, talk with the AI, slide to stop.
+
+The loopback does not have to run on the server's computer. On another laptop on the same Wi-Fi, add
+`--server wss://<server-ip>:8443/ws`. Its clock is synced to the server's automatically, as the iPads' are. The
+agent must run on the same laptop as the loopback, because it records that laptop's sound output. On Windows
+use a virtual audio cable such as VB-Cable in place of BlackHole (untested).
 
 **API**: the server connects to the AI service itself. An iPad named **AI** is the AI's mouth and ear: it
 plays the AI's voice through its speaker and sends its mic to the AI. It records two channels: its mic, and the
@@ -342,18 +354,13 @@ To see the drafted よみ and romaji for a sentence without opening the page:
 
 ```
 server.py        FastAPI + WebSocket server: receives audio, runs sessions
-<<<<<<< HEAD
-static/          recorder page (/record), admin page (/control), shared assets
+static/          recorder page (/record), admin page (/control), transcription page (/annotate), shared assets
 tools/           post-processing: align, combine, draft_rttm, utterances, ai_transcript;
-                 loopback.py records an AI agent running on the laptop
+                 transcription: annotate (page backend), reading (よみがな and romaji drafts);
+                 loopback.py records an AI agent running on a laptop
 ai_bridge/       AI agent API bridge (OpenAI Realtime, Gemini Live adapters)
 ai_agents.json   AI agent models, voices and instructions
-=======
-static/          recorder page (/record), admin page (/control), transcription page (/annotate), shared assets
-tools/           post-processing: align, combine, draft_rttm, utterances;
-                 transcription: annotate (page backend), reading (よみがな and romaji drafts)
 docs/            screenshots used in this README
->>>>>>> main
 make_cert.sh     local HTTPS certificate for the laptop's IP
 ```
 

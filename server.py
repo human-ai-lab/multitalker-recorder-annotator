@@ -26,13 +26,10 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-<<<<<<< HEAD
 import numpy as np
 
 from ai_bridge.bridge import Bridge
-=======
 from tools.annotate import make_router as annotate_router
->>>>>>> main
 from tools.common import raw_to_wav
 
 ROOT = Path(__file__).parent
