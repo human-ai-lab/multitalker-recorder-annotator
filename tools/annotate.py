@@ -319,6 +319,11 @@ def make_router(rec_dir: Callable[[], Path], pilot=None, overlap=None) -> APIRou
     """`pilot` (tools.pilot.Pilot) switches the page to the pilot's three tasks; `overlap` is corpus.overlap."""
     r = APIRouter()
 
+    def find(sid: str) -> tuple[Path, dict]:
+        if pilot and sid != pilot.session:  # the pilot's files belong to one recording; no other may be opened or saved
+            raise HTTPException(404)
+        return find_session(rec_dir(), sid)
+
     @r.get("/annotate")
     def page():
         return FileResponse(STATIC / "annotate.html")
@@ -328,7 +333,7 @@ def make_router(rec_dir: Callable[[], Path], pilot=None, overlap=None) -> APIRou
         out = []
         root = rec_dir()
         for sdir in root.iterdir() if root.is_dir() else []:
-            if sdir.name.startswith(".") or not (sdir / "session.json").is_file():
+            if sdir.name.startswith(".") or not (sdir / "session.json").is_file() or (pilot and sdir.name != pilot.session):
                 continue
             try:
                 meta = load_session(sdir)
@@ -346,7 +351,7 @@ def make_router(rec_dir: Callable[[], Path], pilot=None, overlap=None) -> APIRou
 
     @r.get("/api/annotate/s/{sid}")
     def info(sid: str):
-        sdir, meta = find_session(rec_dir(), sid)
+        sdir, meta = find(sid)
         tl, base = timeline(sdir, meta)
         files = track_files(meta, base)
         infos = {k: sf.info(str(f)) for k, f in files.items()}
@@ -362,11 +367,14 @@ def make_router(rec_dir: Callable[[], Path], pilot=None, overlap=None) -> APIRou
                "readings": reading.available(),  # can yomigana be drafted from the text?
                "transcript": load_transcript(base)}
         if pilot:  # the pilot's own working segments replace the page's transcript; no readings, no emotions
-            out |= pilot_mod.state(pilot, meta, lambda: secrets.token_hex(4)) | {"readings": False}
+            out |= pilot_mod.state(pilot, meta, lambda: secrets.token_hex(8)) | {"readings": False}
+            miss = pilot_mod.missing_tracks(out["transcript"], files)
+            if miss:  # the page drops segments it has no track for, and the next save would delete them
+                raise HTTPException(409, f"No audio for {miss} on this timeline: run `python -m tools.align` again.")
         return out
 
     def wav(sid: str, name: str) -> Path:
-        sdir, meta = find_session(rec_dir(), sid)
+        sdir, meta = find(sid)
         base = timeline(sdir, meta)[1]
         if name != "mix_mono" and name not in meta["devices"]:
             raise HTTPException(404)
@@ -385,7 +393,7 @@ def make_router(rec_dir: Callable[[], Path], pilot=None, overlap=None) -> APIRou
 
     @r.get("/api/annotate/s/{sid}/draft")
     def draft_route(sid: str, devices: str = ""):
-        sdir, meta = find_session(rec_dir(), sid)
+        sdir, meta = find(sid)
         tl, base = timeline(sdir, meta)
         return draft(sdir, meta, tl, base, [d for d in devices.split(",") if d])
 
@@ -401,7 +409,7 @@ def make_router(rec_dir: Callable[[], Path], pilot=None, overlap=None) -> APIRou
 
     @r.put("/api/annotate/s/{sid}/transcript")
     def save(sid: str, body: dict = Body(...)):
-        sdir, meta = find_session(rec_dir(), sid)
+        sdir, meta = find(sid)
         if pilot:
             return {"rev": pilot_mod.save(pilot, meta, body, overlap)}
         return {"rev": save_transcript(sdir, meta, body)}
@@ -444,7 +452,8 @@ def main() -> None:
                              "  vad.json:   python -m corpus vad session.json -o <that folder>/vad.json  (near-field files = aligned/<device>.wav)\n"
                              "  draft.json: the ASR first draft on the merged VAD turns, made before any edit (see tools/pilot.py).")
         overlap, validate = pilot_mod.import_corpus(args.corpus)
-        pilot = pilot_mod.Pilot(args.pilot.resolve(), args.pilot_id, args.annotator, args.second)
+        pilot = pilot_mod.Pilot(args.pilot.resolve(), args.pilot_id, args.annotator, args.second, path.name)
+        pilot_mod.check_ready(pilot, meta, track_files(meta, timeline(path, meta)[1]))
 
     app = FastAPI()
 

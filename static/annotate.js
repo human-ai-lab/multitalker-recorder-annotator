@@ -94,7 +94,9 @@ let W = 0, H = 0, css = {};
 
 // ---------------- small helpers ----------------
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const newId = () => Math.random().toString(16).slice(2, 10).padEnd(8, "0");
+const newId = () => crypto.getRandomValues  // 16 hex digits: ids must stay unique among thousands of segments
+  ? [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("")
+  : (Math.random().toString(16).slice(2) + "0".repeat(16)).slice(0, 16);
 const segById = (id) => segs.find((s) => s.id === id);
 const trackOf = (dev) => tracks.find((x) => x.device === dev);
 const newSeg = (device, start, end, emotion = tappedEmotion(device, start, end)) =>
@@ -172,7 +174,10 @@ async function showPicker(error) {
 // ---------------- open a session ----------------
 async function openSession() {
   const r = await fetch(api());
-  if (!r.ok) return showPicker(`Session "${sid}" was not found.`);
+  if (!r.ok) {  // 404: no such session; anything else carries the reason (pilot mode refuses a recording it cannot use)
+    const why = r.status === 404 ? "" : (await r.json().catch(() => ({}))).detail;
+    return showPicker(typeof why === "string" && why ? why : `Session "${sid}" was not found.`);
+  }
   info = await r.json();
   document.title = `${info.name} · Transcribe`;
   $("title").textContent = info.name;
@@ -225,7 +230,7 @@ async function openSession() {
       const b = document.createElement("button");
       b.className = "chip";
       b.textContent = tr ? tr.speaker : "All speakers";
-      b.onclick = () => { filter = tr ? tr.device : null; renderList(); };
+      b.onclick = () => { filter = tr ? tr.device : null; dropHiddenSel(); renderList(); };
       b.dataset.device = tr ? tr.device : "";
       return b;
     }));
@@ -839,7 +844,18 @@ function progress() {
   if (PILOT) pilotRefresh();
 }
 
+function revealSeg(s) {  // pilot: a selected turn needs a row, so lift the speaker filter / flagged queue that hides it
+  if (!s || shownSegs().includes(s)) return;
+  if (filter && filter !== s.device) filter = null;
+  if (queueOnly && !needsReview(s)) { queueOnly = false; syncQueueBtn(); }
+  renderList();
+}
+function dropHiddenSel() {  // pilot: no selection on a turn the list does not show (R / tag buttons would act on it unseen)
+  if (PILOT && sel && !shownSegs().some((s) => s.id === sel)) select(null);
+}
+
 function select(id, { reveal = true } = {}) {
+  if (PILOT) revealSeg(segById(id));
   if (sel !== id) rowOf(sel)?.classList.remove("sel");
   sel = id;
   const s = segById(id), row = rowOf(id);
@@ -945,8 +961,8 @@ function split(s) {
   pushUndo();
   const whole = s.text;
   const b = newSeg(s.device, +t.toFixed(3), s.end, s.emotion);
-  b.flag = s.flag;  // both halves still have to be reviewed
-  b.reviewed = s.reviewed;
+  b.flag = s.flag;
+  s.reviewed = b.reviewed = false;  // the boundaries changed: both halves still have to be reviewed
   s.end = b.start;
   if (caret != null) {  // the text is cut at the cursor; the readings are drafted again for both halves
     s.text = whole.slice(0, caret).trimEnd();
@@ -971,8 +987,8 @@ function merge(s) {
   s.kana = join(s.kana, next.kana, " ");
   s.pitch = formatPitch(morae(s.kana), marks);
   s.romaji = join(s.romaji, next.romaji, " ");
+  s.reviewed = (!s.flag || s.reviewed) && (!next.flag || next.reviewed);  // reviewed only if every flagged part was (judged before the flags merge)
   s.flag = s.flag || next.flag;
-  s.reviewed = (!s.flag || s.reviewed) && (!next.flag || next.reviewed);  // reviewed only if every flagged part was
   segs = segs.filter((x) => x !== next);
   changed();
   select(s.id);
@@ -1027,7 +1043,7 @@ list.addEventListener("click", (e) => {
   }
   if (!act) { if (sel !== s.id) select(s.id); return; }
   if (act !== "del") select(s.id);
-  if (act === "rev") { setReviewed(s, !s.reviewed); if (s.reviewed && queueOnly) { step(1, null, false); renderList(); } return; }
+  if (act === "rev") { setReviewed(s, !s.reviewed); if (s.reviewed && queueOnly) afterReview(); return; }
   if (act === "play") toggleSeg(s);
   else if (act === "read") { pushUndo(); draftReading(s.id, "text", "", true); }
   else if (act === "split") split(s);
@@ -1172,7 +1188,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "Enter" && s) fieldEl(s.id, "text")?.focus();
   else if (k === "s" && s) split(s);
   else if (k === "m" && s) merge(s);
-  else if (k === "r" && s && PILOT) { setReviewed(s); if (queueOnly) { step(1, null, false); renderList(); } }
+  else if (k === "r" && s && PILOT) { setReviewed(s); if (queueOnly) afterReview(); }
   else if (/^[1-9]$/.test(k) && s && EMOTIONS[k - 1]) setEmotion(s, EMOTIONS[k - 1].id);
   else if ((k === "Delete" || k === "Backspace") && s) remove(s);
   else if (k === "+" || k === "=") setZoom(pps * 1.5);
@@ -1196,13 +1212,14 @@ const TAGS = [
   { id: "NOISE", label: "(NOISE)", title: "Non-speech noise" },
   { id: "?", label: "(?)", title: "Unintelligible" },
 ];
-let task = null, tmr = { acc: 0, since: null }, tmrKey = "", tmrTick = 0, qaRun = 0;
+let task = null, tmr = { acc: 0, since: null }, tmrKey = "", tmrTick = 0, qaRun = 0, queueBtn = null;
+let blocks = [], sending = false;  // stopped blocks not yet in timelog.csv; they live in localStorage until the server has them
 
 function pilotInit() {
   document.body.classList.add("pilot");
   list.classList.add("one");           // text line only: no yomigana, pitch or romaji
   $("pilotBar").hidden = false;
-  tmrKey = `an.pilot.${PILOT.id}.${PILOT.annotator}`;
+  tmrKey = `an.pilot.${PILOT.workspace}.${PILOT.annotator}`;  // per workspace: another pilot folder on this port is not this timer
   $("title").textContent += ` · ${PILOT.id} · ${PILOT.annotator}${PILOT.second ? " (second annotator)" : ""}`;
   const msg = [...(PILOT.warnings || [])];
   msg.push(`vad.json: ${PILOT.vad_flagged} of ${PILOT.vad_segments} segments flagged crosstalk_suspect. Saved as ${PILOT.final}.`);
@@ -1219,15 +1236,19 @@ function pilotInit() {
     if (o && PILOT.tasks.includes(o.task)) {
       tmr = { acc: (o.acc || 0) + (o.since ? Math.max(0, (o.last || o.since) - o.since) : 0), since: null };
       task = o.task;
+      $("pTrain").checked = !!o.train;
     }
+    blocks = JSON.parse(localStorage.getItem(tmrKey + ".pending") || "[]");
   } catch { /* no storage */ }
+  $("pTrain").onchange = timerSave;
   switchTask(task || PILOT.tasks[0], { keepTimer: true });
   tmrTick = setInterval(timerPaint, 500);
+  sendBlocks();
 }
 
 function elapsedMs() { return tmr.acc + (tmr.since ? Date.now() - tmr.since : 0); }
 function timerSave() {
-  try { localStorage.setItem(tmrKey, JSON.stringify({ task, ...tmr, last: Date.now() })); } catch { /* ignore */ }
+  try { localStorage.setItem(tmrKey, JSON.stringify({ task, ...tmr, train: $("pTrain").checked, last: Date.now() })); } catch { /* ignore */ }
 }
 function timerPaint() {
   if (tmr.since) timerSave();  // keeps `last` fresh: a closed page must not count as working time
@@ -1242,33 +1263,57 @@ function timerToggle() {
   timerSave();
   timerPaint();
 }
-async function timerStop() {  // log the block (unless it is training) and reset
-  const minutes = elapsedMs() / 60000;
+function timerStop() {  // close the block now (nothing waits for the server); logging it goes on in the background
+  const minutes = elapsedMs() / 60000, train = $("pTrain").checked;
   tmr = { acc: 0, since: null };
+  $("pTrain").checked = false;  // training is per block, however short: the next block is logged again
   timerSave();
   timerPaint();
   if (minutes < 0.05) return;
-  if ($("pTrain").checked) {
-    $("pTrain").checked = false;  // training is per block: the next block is logged again
-    return $("pLogged").textContent = `Training, not logged (${minutes.toFixed(1)} min).`;
-  }
+  if (train) { $("pLogged").textContent = `Training, not logged (${minutes.toFixed(1)} min).`; return; }
+  blocks.push({ key: newId() + newId(), task, minutes: +minutes.toFixed(2), note: $("pNote").value });  // `key`: a resend is not logged twice
+  $("pNote").value = "";
+  saveBlocks();
+  sendBlocks();
+}
+function saveBlocks() {
+  try { localStorage.setItem(tmrKey + ".pending", JSON.stringify(blocks)); } catch { /* ignore */ }
+}
+async function sendBlocks() {
+  if (sending) return;
+  sending = true;
   try {
-    const r = await fetch("/api/pilot/timelog", { method: "POST", headers: JSON_HEADERS,
-      body: JSON.stringify({ task, minutes, note: $("pNote").value }) });
-    if (!r.ok) throw new Error(String(r.status));
-    $("pLogged").textContent = `Logged ${minutes.toFixed(1)} min of ${TASK_LABEL[task]}.`;
-    $("pNote").value = "";
-  } catch {
-    toast(`The ${minutes.toFixed(1)} min block could not be logged. Note it by hand in timelog.csv.`, "err", 12000);
+    while (blocks.length) {
+      const b = blocks[0], ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+      let status = 0;
+      try {
+        status = (await fetch("/api/pilot/timelog", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(b), signal: ctl.signal })).status;
+      } catch { /* offline or slow: kept, tried again at the next stop or page load */ }
+      clearTimeout(t);
+      if (status === 400) toast(`The ${b.minutes} min ${TASK_LABEL[b.task] || b.task} block was refused by the server and is dropped. Note it by hand in timelog.csv.`, "err", 12000);
+      else if (status < 200 || status >= 300) break;
+      else $("pLogged").textContent = `Logged ${b.minutes} min of ${TASK_LABEL[b.task]}.`;
+      blocks.shift();
+      saveBlocks();
+    }
+  } finally {
+    sending = false;
   }
+  if (blocks.length) $("pLogged").textContent = `${blocks.length} timed block(s) not in timelog.csv yet: kept here, sent again at the next stop or reload.`;
 }
 $("pStart").onclick = timerToggle;
 $("pStop").onclick = timerStop;
 addEventListener("beforeunload", (e) => { if (PILOT && tmr.since) { e.preventDefault(); e.returnValue = ""; } });
 
-async function switchTask(next, { keepTimer = false } = {}) {
-  if (next !== task && !keepTimer && elapsedMs() > 3000) await timerStop();  // one task per timed block
-  if (next !== task && !keepTimer) { tmr = { acc: 0, since: null }; }
+function syncQueueBtn() { queueBtn?.classList.toggle("ghost", !queueOnly); }
+function afterReview() {  // the selected turn was just marked reviewed in the queue: on to the next, or nothing selected
+  step(1, null, false);
+  dropHiddenSel();
+  renderList();
+}
+
+function switchTask(next, { keepTimer = false } = {}) {
+  if (next !== task && !keepTimer) timerStop();  // one task per timed block; no await, so switches cannot overlap
   task = next;
   timerSave();
   timerPaint();
@@ -1281,13 +1326,16 @@ async function switchTask(next, { keepTimer = false } = {}) {
     b.addEventListener("mousedown", (e) => e.preventDefault());  // keep the cursor in the text
     return b;
   };
+  queueBtn = null;
   if (task === "segmentation_review") {
+    queueBtn = btn("Flagged queue only", "Show only the flagged turns that are not reviewed yet", () => { queueOnly = !queueOnly; syncQueueBtn(); dropHiddenSel(); renderList(); });
     tools.replaceChildren(
-      btn("Flagged queue only", "Show only the flagged turns that are not reviewed yet", function () { queueOnly = !queueOnly; this.classList.toggle("ghost", !queueOnly); renderList(); }),
-      btn("✓ Reviewed, next (R)", "Mark the selected turn reviewed and go to the next flagged one", () => { const s = segById(sel); if (s) { setReviewed(s); step(1, null, false); renderList(); } }),
+      queueBtn,
+      btn("✓ Reviewed, next (R)", "Mark the selected turn reviewed and go to the next flagged one", () => { const s = segById(sel); if (s) { setReviewed(s); afterReview(); } }),
       Object.assign(document.createElement("small"), { className: "muted", textContent: "Drag edges, Split (S), Merge (M), Delete; drag on empty space to add missed speech." }));
-    const first = segs.find(needsReview);
+    const first = shownSegs().find(needsReview);  // of the speaker filter's turns, not a hidden speaker's
     if (first) select(first.id);
+    else dropHiddenSel();
   } else if (task === "transcription") {
     tools.replaceChildren(...TAGS.map((tg) => btn(tg.label, tg.title, () => insertTag(tg))),
       Object.assign(document.createElement("small"), { className: "muted", textContent: "Check the draft against the audio. Delete words that belong to a neighbour (bleed)." }));
@@ -1303,7 +1351,9 @@ async function switchTask(next, { keepTimer = false } = {}) {
 function insertTag(tg) {
   const s = segById(sel);
   if (!s) return toast("Select a segment first.", "err");
-  const ta = fieldEl(s.id, "text");
+  let ta = fieldEl(s.id, "text");
+  if (!ta) { revealSeg(s); ta = fieldEl(s.id, "text"); }  // the filter or queue hid the row
+  if (!ta) return toast("That turn is not in the list: clear the filter and try again.", "err");
   ta.focus();
   const [a, b] = [ta.selectionStart, ta.selectionEnd];
   if (tg.wrap) {
@@ -1321,12 +1371,13 @@ document.addEventListener("keydown", (e) => {
   insertTag(TAGS[e.code === "KeyF" ? 0 : 1]);
 });
 
-// Save now and wait until it is on disk (QA must look at what is saved).
+// Save now and wait until it is on disk (QA must look at what is saved). True only if everything is saved.
 async function flushSave() {
   for (let i = 0; i < 40 && (dirty || saving) && !conflict; i++) {
     await save();
     await new Promise((r) => setTimeout(r, 50));
   }
+  return !dirty && !saving && !conflict;
 }
 function pilotRefresh() {
   if (!PILOT) return;
@@ -1337,9 +1388,19 @@ async function runQa() {
   const mine = ++qaRun, panel = $("qaPanel");
   panel.hidden = false;
   panel.textContent = "Checking…";
-  await flushSave();
+  markDirty();  // an untouched draft has never been exported: save what the page shows, then check that
+  const saved = await flushSave();
+  if (mine !== qaRun) return;
+  if (!saved) { panel.textContent = "Not saved yet, so nothing was checked (see the save state above). Run the checks again once it says Saved."; return; }
   let issues;
-  try { issues = (await (await fetch("/api/pilot/qa")).json()).issues; } catch { panel.textContent = "The checks could not run."; return; }
+  try {
+    const r = await fetch("/api/pilot/qa"), j = await r.json().catch(() => ({}));
+    if (!r.ok || !Array.isArray(j.issues)) throw new Error(typeof j.detail === "string" ? j.detail : `HTTP ${r.status}`);
+    issues = j.issues;
+  } catch (e) {
+    if (mine === qaRun) panel.textContent = `The checks could not run: ${e.message}`;
+    return;
+  }
   if (mine !== qaRun) return;
   const err = issues.filter((i) => i.level === "error").length, warn = issues.length - err;
   const head = document.createElement("p");
