@@ -1,8 +1,9 @@
-# ipad-multitalker-recorder
+# multitalker-recorder-annotator
 
 A self-hosted web app that records several iPads at the same time and keeps them in sync. Each iPad opens a
 web page and records raw audio; one admin phone or laptop starts and stops everything. Everything stays on
-your own machine.
+your own machine. It is intended to work with data in [human-ai-lab/HAI001-dataset](https://github.com/human-ai-lab/HAI001-dataset), 
+but can be used for any multi-speaker recording.  
 
 - **Record**: raw 24-bit audio per iPad (echo cancellation, noise suppression and auto-gain are off),
   uploaded live to your laptop, with a local retry if Wi-Fi drops.
