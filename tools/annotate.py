@@ -33,6 +33,7 @@ import csv
 import json
 import os
 import re
+import secrets
 import threading
 import webbrowser
 from collections import defaultdict
@@ -50,6 +51,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from scipy.ndimage import median_filter
 
+from tools import pilot as pilot_mod
 from tools import reading
 from tools.common import CHIRP_DUR, load_session
 from tools.draft_rttm import frame_energy_db, segments
@@ -313,7 +315,8 @@ def save_transcript(sdir: Path, meta: dict, body: dict) -> int:
 
 
 # ---------------- HTTP ----------------
-def make_router(rec_dir: Callable[[], Path]) -> APIRouter:
+def make_router(rec_dir: Callable[[], Path], pilot=None, overlap=None) -> APIRouter:
+    """`pilot` (tools.pilot.Pilot) switches the page to the pilot's three tasks; `overlap` is corpus.overlap."""
     r = APIRouter()
 
     @r.get("/annotate")
@@ -353,11 +356,14 @@ def make_router(rec_dir: Callable[[], Path]) -> APIRouter:
                    "peaks_rate": i.samplerate / max(1, i.samplerate // PEAK_HZ),
                    "audio": f"{url}/audio/{k}", "peaks": f"{url}/peaks/{k}", "emotions": emo.get(k, [])}
                   for k, i in infos.items()]
-        return {"id": sid, "name": meta.get("name") or sid, "timeline": tl, "tracks": tracks,
-                "mix": f"{url}/audio/mix_mono" if tl == "aligned" and (base / "mix_mono.wav").is_file() else None,
-                "marks": marks(sdir, meta, tl, base, next(iter(files), None)),
-                "readings": reading.available(),  # can yomigana be drafted from the text?
-                "transcript": load_transcript(base)}
+        out = {"id": sid, "name": meta.get("name") or sid, "timeline": tl, "tracks": tracks,
+               "mix": f"{url}/audio/mix_mono" if tl == "aligned" and (base / "mix_mono.wav").is_file() else None,
+               "marks": marks(sdir, meta, tl, base, next(iter(files), None)),
+               "readings": reading.available(),  # can yomigana be drafted from the text?
+               "transcript": load_transcript(base)}
+        if pilot:  # the pilot's own working segments replace the page's transcript; no readings, no emotions
+            out |= pilot_mod.state(pilot, meta, lambda: secrets.token_hex(4)) | {"readings": False}
+        return out
 
     def wav(sid: str, name: str) -> Path:
         sdir, meta = find_session(rec_dir(), sid)
@@ -396,6 +402,8 @@ def make_router(rec_dir: Callable[[], Path]) -> APIRouter:
     @r.put("/api/annotate/s/{sid}/transcript")
     def save(sid: str, body: dict = Body(...)):
         sdir, meta = find_session(rec_dir(), sid)
+        if pilot:
+            return {"rev": pilot_mod.save(pilot, meta, body, overlap)}
         return {"rev": save_transcript(sdir, meta, body)}
 
     return r
@@ -407,6 +415,12 @@ def main() -> None:
                     help="a session folder, or the folder that holds the sessions (default: recordings/)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-open", action="store_true", help="don't open the browser")
+    g = ap.add_argument_group("pilot mode (segmentation review, transcription, qa; see tools/pilot.py)")
+    g.add_argument("--pilot", type=Path, metavar="DIR", help="the pilot folder (holds timelog.csv and one folder per session)")
+    g.add_argument("--pilot-id", metavar="Pn", help="this session's id in the pilot: its folder name and timelog id")
+    g.add_argument("--annotator", metavar="rN", help="who is annotating (timelog and working file)")
+    g.add_argument("--second", action="store_true", help="the independent second annotation: writes final_b.json")
+    g.add_argument("--corpus", type=Path, metavar="PATH", help="the HAI001-dataset folder (default: ../HAI001-dataset)")
     args = ap.parse_args()
 
     path = args.path.resolve()
@@ -414,6 +428,14 @@ def main() -> None:
     rec = path.parent if is_session else path
     if not rec.is_dir():
         raise SystemExit(f"{args.path} not found.")
+
+    pilot = overlap = None
+    if args.pilot or args.pilot_id or args.annotator:
+        if not (args.pilot and args.pilot_id and args.annotator and is_session):
+            raise SystemExit("Pilot mode needs a session folder plus --pilot, --pilot-id and --annotator.")
+        pilot_mod.validate_ids(args.pilot_id, args.annotator)
+        overlap, validate = pilot_mod.import_corpus(args.corpus)
+        pilot = pilot_mod.Pilot(args.pilot.resolve(), args.pilot_id, args.annotator, args.second)
 
     app = FastAPI()
 
@@ -427,7 +449,9 @@ def main() -> None:
     def index():
         return RedirectResponse("/annotate")
 
-    app.include_router(make_router(lambda: rec))
+    app.include_router(make_router(lambda: rec, pilot, overlap))
+    if pilot:
+        app.include_router(pilot_mod.make_router(pilot, validate))
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     url = f"http://127.0.0.1:{args.port}/annotate" + (f"?s={quote(path.name)}" if is_session else "")

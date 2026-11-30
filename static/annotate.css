@@ -115,3 +115,23 @@ kbd { font: inherit; font-size: .8rem; padding: 1px 6px; border-radius: 5px; bor
   .an-meta { padding-top: 0; }
   .an-acts { flex-direction: row; visibility: visible; }
 }
+
+/* ---- pilot mode (tools/pilot.py) ---- */
+.an-pilot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 16px; background: var(--card);
+  border-bottom: 1px solid var(--line); font-size: .9rem; }
+.an-pilot .seg button { padding: 6px 12px; position: relative; }
+.an-pilot .seg button[data-n]:not([data-n=""])::after { content: attr(data-n); margin-left: 6px; padding: 0 6px; border-radius: 9px; background: #b45309; color: #fff; font-size: .75rem; }
+.an-pilot .seg.timing button.on { box-shadow: 0 0 0 2px var(--rec); }
+.an-timer { display: inline-flex; align-items: center; gap: 6px; }
+.an-timer b { font-variant-numeric: tabular-nums; font-size: 1.05rem; min-width: 3.2em; }
+#pNote { width: 14em; padding: 5px 8px; }
+.an-ptools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; flex-basis: 100%; }
+body.pilot .an-emo, body.pilot #draftBtn, body.pilot label[title^="Show the yomigana"] { display: none; }
+.an-flag { padding: 1px 8px; font-size: .75rem; border-radius: 9px; border: 0; background: #b45309; color: #fff; cursor: pointer; }
+.an-flag.done { background: #047857; }
+.an-qa { padding: 10px 16px 0; display: flex; flex-direction: column; gap: 4px; max-height: 30vh; overflow-y: auto; }
+.an-qa p { margin: 0 0 4px; font-weight: 600; } .an-qa p.ok { color: #047857; }
+.qa-item { display: grid; grid-template-columns: 3.6em 12em minmax(0, 1fr); gap: 8px; text-align: left; padding: 4px 8px; border-radius: 7px;
+  background: var(--soft); color: var(--fg); font-size: .85rem; font-weight: 400; }
+.qa-item b { text-transform: uppercase; font-size: .7rem; } .qa-item.error b { color: var(--bad); } .qa-item.warn b { color: #b45309; }
+.qa-item i { font-style: normal; color: var(--muted); } .qa-item:disabled { opacity: .6; cursor: default; }

@@ -78,6 +78,16 @@ let info, tracks = [], segs = [], duration = 0.1, rev = 0;
 let pps = 50, laneH = 96, t = 0;       // zoom (px per second), lane height (px), playhead (s)
 let sel = null, active = null, listen = "track", filter = null, showTapped = false;
 let drag = null, undo = [], textUndoFor = null;
+// Pilot mode (info.pilot): three tasks, one text line, no emotions. Segments carry `flag` (a VAD
+// crosstalk_suspect inside the turn) and `reviewed`; the lanes are coloured by that instead of by emotion.
+let PILOT = null, queueOnly = false;
+const PKIND = {
+  flagged: { id: "flagged", en: "check", ja: "", emoji: "⚠", color: "#b45309" },
+  reviewed: { id: "reviewed", en: "reviewed", ja: "", emoji: "✓", color: "#047857" },
+  plain: { id: "plain", en: "", ja: "", emoji: "", color: "#475569" },
+};
+const kindOf = (s) => (s.flag ? (s.reviewed ? "reviewed" : "flagged") : "plain");
+const needsReview = (s) => !!s.flag && !s.reviewed;
 
 const cv = $("cv"), ctx = cv.getContext("2d"), scroller = $("scroller"), spacer = $("spacer"), list = $("list");
 let W = 0, H = 0, css = {};
@@ -88,7 +98,7 @@ const newId = () => Math.random().toString(16).slice(2, 10).padEnd(8, "0");
 const segById = (id) => segs.find((s) => s.id === id);
 const trackOf = (dev) => tracks.find((x) => x.device === dev);
 const newSeg = (device, start, end, emotion = tappedEmotion(device, start, end)) =>
-  ({ id: newId(), device, start, end, emotion, text: "", kana: "", pitch: "", romaji: "" });
+  ({ id: newId(), device, start, end, emotion, text: "", kana: "", pitch: "", romaji: "", flag: "", reviewed: false });
 
 // ---- emotion ----
 // Every segment has one. It starts as what the speaker had tapped during most of the segment while
@@ -102,7 +112,7 @@ function tappedEmotion(device, start, end) {
   return best;
 }
 // An id that is no longer in emotions.js is kept as it is and shown by its id.
-const emoOf = (id) => EMO[id] || { id, en: id, ja: "", emoji: "", color: css.muted };
+const emoOf = (id) => PKIND[id] || EMO[id] || { id, en: id, ja: "", emoji: "", color: css.muted };
 const emoLabel = (e) => `${e.emoji} ${e.en}`.trim();
 // The emotion colours are dark (white text sits on them). As the see-through fill of a segment they
 // would vanish on a dark page, so there the fill uses the colour mixed half-way to white.
@@ -113,7 +123,7 @@ function emoTint(e) {
     Math.round((parseInt(e.color.slice(i, i + 2), 16) + 255) / 2).toString(16).padStart(2, "0")).join("");
 }
 const sortSegs = () => segs.sort((a, b) => a.start - b.start || a.device.localeCompare(b.device));
-const shownSegs = () => segs.filter((s) => !filter || s.device === filter);
+const shownSegs = () => segs.filter((s) => (!filter || s.device === filter) && (!queueOnly || needsReview(s)));
 const rowOf = (id) => (id ? list.querySelector(`.an-row[data-id="${CSS.escape(id)}"]`) : null);
 const fieldEl = (id, f) => rowOf(id)?.querySelector(`textarea[data-f="${f}"]`);
 
@@ -173,7 +183,9 @@ async function openSession() {
   segs = info.transcript.segments.filter((s) => trackOf(s.device)).map((s) => ({
     id: s.id || newId(), device: s.device, start: +s.start, end: +s.end,
     emotion: s.emotion || tappedEmotion(s.device, +s.start, +s.end),  // transcripts from before emotions were editable
-    text: s.text || "", kana: s.kana || "", pitch: s.pitch || "", romaji: s.romaji || "" }));
+    text: s.text || "", kana: s.kana || "", pitch: s.pitch || "", romaji: s.romaji || "",
+    flag: s.flag || "", reviewed: !!s.reviewed }));
+  PILOT = info.pilot || null;
   sortSegs();
   rev = info.transcript.rev;
   duration = Math.max(0.1, ...tracks.map((x) => x.duration));
@@ -186,12 +198,13 @@ async function openSession() {
     banner("These tracks are not aligned yet, so each one starts at its own zero. Run tools.align first: " +
       "a transcript made now stays on the unaligned tracks.");
   }
-  if (!info.readings) {
+  if (!info.readings && !PILOT) {
     $("hint").hidden = false;
     $("hint").textContent = "よみがな is not drafted automatically on this machine (romaji still is). " +
       "To turn it on: pip install fugashi unidic-lite, then restart.";
   }
   $("listen").hidden = !info.mix;
+  if (PILOT) pilotInit();
 
   $("gutter").replaceChildren(...tracks.map((tr) => {
     const b = document.createElement("button");
@@ -347,7 +360,7 @@ function paintLane(tr, y, x0) {
     ctx.globalAlpha = 1;
   }
 
-  if (showTapped) {  // what the participant had tapped, as a strip along the bottom of the lane
+  if (showTapped && !PILOT) {  // what the participant had tapped, as a strip along the bottom of the lane
     for (const [a, b, emo] of tr.emotions) {
       const xa = a * pps - x0, xb = b * pps - x0;
       if (xb < 0 || xa > W) continue;
@@ -357,11 +370,11 @@ function paintLane(tr, y, x0) {
   }
 
   for (const s of segs) {
-    if (s.device === tr.device) paintSeg(y, s.start * pps - x0, s.end * pps - x0, s.id === sel, s.text, s.emotion);
+    if (s.device === tr.device) paintSeg(y, s.start * pps - x0, s.end * pps - x0, s.id === sel, s.text, PILOT ? kindOf(s) : s.emotion);
   }
   if (drag?.kind === "new" && drag.ghost && drag.tr === tr) {
     const [a, b] = drag.ghost;
-    paintSeg(y, a * pps - x0, b * pps - x0, true, "", tappedEmotion(tr.device, a, b));
+    paintSeg(y, a * pps - x0, b * pps - x0, true, "", PILOT ? "plain" : tappedEmotion(tr.device, a, b));
   }
   ctx.restore();
 }
@@ -655,8 +668,27 @@ function showEmotion(row, s) {
   pick.style.setProperty("--e", emoOf(s.emotion).color);
 }
 
+function showFlag(row, s) {
+  const b = row?.querySelector(".an-flag");
+  if (!b) return;
+  b.hidden = !PILOT || !s.flag;
+  b.textContent = s.reviewed ? "✓ reviewed" : "⚠ check: crosstalk";
+  b.classList.toggle("done", !!s.reviewed);
+  b.title = s.reviewed ? "Reviewed. Click to put it back in the queue." : "VAD flagged crosstalk here. Fix the edges, delete or add speech, then mark it reviewed (R).";
+}
+
+function setReviewed(s, on = true) {
+  if (!PILOT || !s || !s.flag || s.reviewed === on) return;
+  pushUndo();
+  s.reviewed = on;
+  showFlag(rowOf(s.id), s);
+  draw();
+  progress();
+  markDirty();
+}
+
 function setEmotion(s, id) {
-  if (!s || !id || s.emotion === id) return;
+  if (PILOT || !s || !id || s.emotion === id) return;
   pushUndo();
   s.emotion = id;
   showEmotion(rowOf(s.id), s);
@@ -679,7 +711,7 @@ function rowEl(s) {
   row.innerHTML = `
     <div class="an-meta">
       <button class="an-rowplay" data-act="play" tabindex="-1" title="Play this segment">▶</button>
-      <span class="an-time"></span><span class="an-who"></span>
+      <span class="an-time"></span><span class="an-who"></span><button class="an-flag" data-act="rev" tabindex="-1" hidden></button>
       <select class="an-emo" tabindex="-1" aria-label="Emotion" title="The emotion of this segment (number keys 1–${Math.min(9, EMOTIONS.length)} when it is selected)"></select>
     </div>
     <div class="an-fields"></div>
@@ -692,6 +724,7 @@ function rowEl(s) {
   setTime(row, s);
   if (tracks.length > 1) row.querySelector(".an-who").textContent = tr.speaker;
   showEmotion(row, s);
+  showFlag(row, s);
   for (const f of FIELDS) {
     const label = document.createElement("label");
     label.className = "an-field";
@@ -801,7 +834,9 @@ function renderList() {
 
 function progress() {
   const done = segs.filter((s) => s.text.trim()).length;
-  $("progress").textContent = segs.length ? `${done} / ${segs.length} transcribed` : "";
+  const left = PILOT ? segs.filter(needsReview).length : 0;
+  $("progress").textContent = segs.length ? `${done} / ${segs.length} transcribed` + (PILOT ? ` · ${left} flagged to review` : "") : "";
+  if (PILOT) pilotRefresh();
 }
 
 function select(id, { reveal = true } = {}) {
@@ -839,7 +874,7 @@ function step(dir, field, andPlay) {
 // goes round once more from what it just handled, so the chain of "still an untouched draft" never breaks.
 const drafting = new Set();
 async function draftReading(id, from, prev, force = false) {
-  if (from !== "text" && from !== "kana") return;
+  if (PILOT || (from !== "text" && from !== "kana")) return;
   const lock = id + from;
   if (drafting.has(lock)) return;
   drafting.add(lock);
@@ -910,6 +945,8 @@ function split(s) {
   pushUndo();
   const whole = s.text;
   const b = newSeg(s.device, +t.toFixed(3), s.end, s.emotion);
+  b.flag = s.flag;  // both halves still have to be reviewed
+  b.reviewed = s.reviewed;
   s.end = b.start;
   if (caret != null) {  // the text is cut at the cursor; the readings are drafted again for both halves
     s.text = whole.slice(0, caret).trimEnd();
@@ -934,6 +971,8 @@ function merge(s) {
   s.kana = join(s.kana, next.kana, " ");
   s.pitch = formatPitch(morae(s.kana), marks);
   s.romaji = join(s.romaji, next.romaji, " ");
+  s.flag = s.flag || next.flag;
+  s.reviewed = (!s.flag || s.reviewed) && (!next.flag || next.reviewed);  // reviewed only if every flagged part was
   segs = segs.filter((x) => x !== next);
   changed();
   select(s.id);
@@ -948,6 +987,7 @@ function remove(s) {
 }
 
 async function autoSegment() {
+  if (PILOT) return;  // the pilot's segmentation is vad.json, not the page's own draft
   let devices = tracks.filter((tr) => !segs.some((s) => s.device === tr.device)).map((tr) => tr.device);
   const replace = !devices.length;
   if (replace) {
@@ -987,6 +1027,7 @@ list.addEventListener("click", (e) => {
   }
   if (!act) { if (sel !== s.id) select(s.id); return; }
   if (act !== "del") select(s.id);
+  if (act === "rev") { setReviewed(s, !s.reviewed); if (s.reviewed && queueOnly) { step(1, null, false); renderList(); } return; }
   if (act === "play") toggleSeg(s);
   else if (act === "read") { pushUndo(); draftReading(s.id, "text", "", true); }
   else if (act === "split") split(s);
@@ -1131,6 +1172,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "Enter" && s) fieldEl(s.id, "text")?.focus();
   else if (k === "s" && s) split(s);
   else if (k === "m" && s) merge(s);
+  else if (k === "r" && s && PILOT) { setReviewed(s); if (queueOnly) { step(1, null, false); renderList(); } }
   else if (/^[1-9]$/.test(k) && s && EMOTIONS[k - 1]) setEmotion(s, EMOTIONS[k - 1].id);
   else if ((k === "Delete" || k === "Backspace") && s) remove(s);
   else if (k === "+" || k === "=") setZoom(pps * 1.5);
@@ -1141,5 +1183,170 @@ document.addEventListener("keydown", (e) => {
 });
 
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { readTheme(); draw(); });
+
+
+// ---------------- pilot mode: the three tasks, a timer that writes PILOT/timelog.csv, QA ----------------
+// Task names are the ones `corpus pilot-report` reads. Exactly one task is timed at a time, with a pause
+// for breaks; "Training" blocks are not logged (the protocol leaves the first 30 min out).
+const TASK_LABEL = { segmentation_review: "Segmentation review", transcription: "Transcription", qa: "QA" };
+const TAGS = [
+  { id: "F", label: "(F …)", title: "Filler: wraps the selection, or opens (F ) here. Alt+F", wrap: "F" },
+  { id: "B", label: "(B …)", title: "Backchannel: wraps the selection, or opens (B ) here. Alt+B", wrap: "B" },
+  { id: "LAUGH", label: "(LAUGH)", title: "Laughter" },
+  { id: "NOISE", label: "(NOISE)", title: "Non-speech noise" },
+  { id: "?", label: "(?)", title: "Unintelligible" },
+];
+let task = null, tmr = { acc: 0, since: null }, tmrKey = "", tmrTick = 0, qaRun = 0;
+
+function pilotInit() {
+  document.body.classList.add("pilot");
+  list.classList.add("one");           // text line only: no yomigana, pitch or romaji
+  $("pilotBar").hidden = false;
+  tmrKey = `an.pilot.${PILOT.id}.${PILOT.annotator}`;
+  $("title").textContent += ` · ${PILOT.id} · ${PILOT.annotator}${PILOT.second ? " (second annotator)" : ""}`;
+  const msg = [...(PILOT.warnings || [])];
+  msg.push(`vad.json: ${PILOT.vad_flagged} of ${PILOT.vad_segments} segments flagged crosstalk_suspect. Saved as ${PILOT.final}.`);
+  banner(msg.join(" "));
+  $("pTasks").replaceChildren(...PILOT.tasks.map((k, i) => {
+    const b = document.createElement("button");
+    b.dataset.task = k;
+    b.textContent = `${i + 1} ${TASK_LABEL[k]}`;
+    b.onclick = () => switchTask(k);
+    return b;
+  }));
+  try { const o = JSON.parse(localStorage.getItem(tmrKey) || "null"); if (o && PILOT.tasks.includes(o.task)) { tmr = { acc: o.acc || 0, since: o.since || null }; task = o.task; } } catch { /* no storage */ }
+  switchTask(task || PILOT.tasks[0], { keepTimer: true });
+  tmrTick = setInterval(timerPaint, 500);
+}
+
+function elapsedMs() { return tmr.acc + (tmr.since ? Date.now() - tmr.since : 0); }
+function timerSave() {
+  try { localStorage.setItem(tmrKey, JSON.stringify({ task, ...tmr })); } catch { /* ignore */ }
+}
+function timerPaint() {
+  const sec = Math.floor(elapsedMs() / 1000);
+  $("pClock").textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+  $("pStart").textContent = tmr.since ? "Pause" : sec ? "Resume" : "Start";
+  $("pStop").disabled = !sec;
+  $("pTasks").classList.toggle("timing", !!tmr.since);
+}
+function timerToggle() {
+  if (tmr.since) { tmr = { acc: elapsedMs(), since: null }; } else { tmr = { acc: tmr.acc, since: Date.now() }; }
+  timerSave();
+  timerPaint();
+}
+async function timerStop() {  // log the block (unless it is training) and reset
+  const minutes = elapsedMs() / 60000;
+  tmr = { acc: 0, since: null };
+  timerSave();
+  timerPaint();
+  if (minutes < 0.05) return;
+  if ($("pTrain").checked) return $("pLogged").textContent = `Training, not logged (${minutes.toFixed(1)} min).`;
+  try {
+    const r = await fetch("/api/pilot/timelog", { method: "POST", headers: JSON_HEADERS,
+      body: JSON.stringify({ task, minutes, note: $("pNote").value }) });
+    if (!r.ok) throw new Error(String(r.status));
+    $("pLogged").textContent = `Logged ${minutes.toFixed(1)} min of ${TASK_LABEL[task]}.`;
+    $("pNote").value = "";
+  } catch {
+    toast(`The ${minutes.toFixed(1)} min block could not be logged. Note it by hand in timelog.csv.`, "err", 12000);
+  }
+}
+$("pStart").onclick = timerToggle;
+$("pStop").onclick = timerStop;
+addEventListener("beforeunload", (e) => { if (PILOT && tmr.since) { e.preventDefault(); e.returnValue = ""; } });
+
+async function switchTask(next, { keepTimer = false } = {}) {
+  if (next !== task && !keepTimer && elapsedMs() > 3000) await timerStop();  // one task per timed block
+  if (next !== task && !keepTimer) { tmr = { acc: 0, since: null }; }
+  task = next;
+  timerSave();
+  timerPaint();
+  for (const b of $("pTasks").children) b.classList.toggle("on", b.dataset.task === task);
+  queueOnly = task === "segmentation_review";
+  $("qaPanel").hidden = task !== "qa";
+  const tools = $("pTools"), btn = (txt, title, fn, cls = "") => {
+    const b = document.createElement("button");
+    Object.assign(b, { textContent: txt, title, className: `small ${cls}`.trim(), onclick: fn });
+    b.addEventListener("mousedown", (e) => e.preventDefault());  // keep the cursor in the text
+    return b;
+  };
+  if (task === "segmentation_review") {
+    tools.replaceChildren(
+      btn("Flagged queue only", "Show only the flagged turns that are not reviewed yet", function () { queueOnly = !queueOnly; this.classList.toggle("ghost", !queueOnly); renderList(); }),
+      btn("✓ Reviewed, next (R)", "Mark the selected turn reviewed and go to the next flagged one", () => { const s = segById(sel); if (s) { setReviewed(s); step(1, null, false); renderList(); } }),
+      Object.assign(document.createElement("small"), { className: "muted", textContent: "Drag edges, Split (S), Merge (M), Delete; drag on empty space to add missed speech." }));
+    const first = segs.find(needsReview);
+    if (first) select(first.id);
+  } else if (task === "transcription") {
+    tools.replaceChildren(...TAGS.map((tg) => btn(tg.label, tg.title, () => insertTag(tg))),
+      Object.assign(document.createElement("small"), { className: "muted", textContent: "Check the draft against the audio. Delete words that belong to a neighbour (bleed)." }));
+  } else {
+    tools.replaceChildren(btn("Run checks", "corpus validate on what is saved", runQa));
+    runQa();
+  }
+  renderList();
+}
+
+// Wrap the selection in (F …) / (B …), or insert a bare tag. Goes through the textarea's own input event,
+// so the segment, the undo step, the progress count and the autosave all follow.
+function insertTag(tg) {
+  const s = segById(sel);
+  if (!s) return toast("Select a segment first.", "err");
+  const ta = fieldEl(s.id, "text");
+  ta.focus();
+  const [a, b] = [ta.selectionStart, ta.selectionEnd];
+  if (tg.wrap) {
+    const inner = ta.value.slice(a, b).replace(/[()]/g, "");
+    ta.setRangeText(`(${tg.wrap} ${inner})`, a, b, "end");
+    if (!inner) ta.setSelectionRange(a + 3, a + 3);  // the cursor goes inside, ready to type
+  } else {
+    ta.setRangeText(`(${tg.id})`, a, b, "end");
+  }
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
+}
+document.addEventListener("keydown", (e) => {
+  if (!PILOT || !e.altKey || e.metaKey || e.ctrlKey || !["KeyF", "KeyB"].includes(e.code)) return;
+  e.preventDefault();
+  insertTag(TAGS[e.code === "KeyF" ? 0 : 1]);
+});
+
+// Save now and wait until it is on disk (QA must look at what is saved).
+async function flushSave() {
+  for (let i = 0; i < 40 && (dirty || saving) && !conflict; i++) {
+    await save();
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+function pilotRefresh() {
+  if (!PILOT) return;
+  const n = segs.filter(needsReview).length;
+  for (const b of $("pTasks").children) if (b.dataset.task === "segmentation_review") b.dataset.n = n ? String(n) : "";
+}
+async function runQa() {
+  const mine = ++qaRun, panel = $("qaPanel");
+  panel.hidden = false;
+  panel.textContent = "Checking…";
+  await flushSave();
+  let issues;
+  try { issues = (await (await fetch("/api/pilot/qa")).json()).issues; } catch { panel.textContent = "The checks could not run."; return; }
+  if (mine !== qaRun) return;
+  const err = issues.filter((i) => i.level === "error").length, warn = issues.length - err;
+  const head = document.createElement("p");
+  head.className = issues.length ? "" : "ok";
+  head.textContent = issues.length ? `${err} error(s), ${warn} warning(s). Fix the errors; look at the warnings.` : "No issues: corpus validate is clean.";
+  panel.replaceChildren(head, ...issues.map((i) => {
+    const b = document.createElement("button");
+    b.className = `qa-item ${i.level}`;
+    b.innerHTML = "<b></b> <i></i> <span></span>";
+    b.querySelector("b").textContent = i.level;
+    b.querySelector("i").textContent = i.code;
+    b.querySelector("span").textContent = i.message;
+    const seg = segById(i.segment);
+    b.disabled = !seg;
+    b.onclick = () => { filter = null; queueOnly = false; renderList(); select(seg.id); stopAt = null; seek(seg.start); fieldEl(seg.id, "text")?.focus(); };
+    return b;
+  }));
+}
 
 if (sid) openSession(); else showPicker();
