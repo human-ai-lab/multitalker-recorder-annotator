@@ -1214,16 +1214,23 @@ function pilotInit() {
     b.onclick = () => switchTask(k);
     return b;
   }));
-  try { const o = JSON.parse(localStorage.getItem(tmrKey) || "null"); if (o && PILOT.tasks.includes(o.task)) { tmr = { acc: o.acc || 0, since: o.since || null }; task = o.task; } } catch { /* no storage */ }
+  try {  // a block that was running when the page closed: count only until the last tick, and come back paused
+    const o = JSON.parse(localStorage.getItem(tmrKey) || "null");
+    if (o && PILOT.tasks.includes(o.task)) {
+      tmr = { acc: (o.acc || 0) + (o.since ? Math.max(0, (o.last || o.since) - o.since) : 0), since: null };
+      task = o.task;
+    }
+  } catch { /* no storage */ }
   switchTask(task || PILOT.tasks[0], { keepTimer: true });
   tmrTick = setInterval(timerPaint, 500);
 }
 
 function elapsedMs() { return tmr.acc + (tmr.since ? Date.now() - tmr.since : 0); }
 function timerSave() {
-  try { localStorage.setItem(tmrKey, JSON.stringify({ task, ...tmr })); } catch { /* ignore */ }
+  try { localStorage.setItem(tmrKey, JSON.stringify({ task, ...tmr, last: Date.now() })); } catch { /* ignore */ }
 }
 function timerPaint() {
+  if (tmr.since) timerSave();  // keeps `last` fresh: a closed page must not count as working time
   const sec = Math.floor(elapsedMs() / 1000);
   $("pClock").textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
   $("pStart").textContent = tmr.since ? "Pause" : sec ? "Resume" : "Start";
@@ -1241,7 +1248,10 @@ async function timerStop() {  // log the block (unless it is training) and reset
   timerSave();
   timerPaint();
   if (minutes < 0.05) return;
-  if ($("pTrain").checked) return $("pLogged").textContent = `Training, not logged (${minutes.toFixed(1)} min).`;
+  if ($("pTrain").checked) {
+    $("pTrain").checked = false;  // training is per block: the next block is logged again
+    return $("pLogged").textContent = `Training, not logged (${minutes.toFixed(1)} min).`;
+  }
   try {
     const r = await fetch("/api/pilot/timelog", { method: "POST", headers: JSON_HEADERS,
       body: JSON.stringify({ task, minutes, note: $("pNote").value }) });

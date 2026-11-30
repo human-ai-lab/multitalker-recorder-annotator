@@ -434,6 +434,15 @@ def main() -> None:
         if not (args.pilot and args.pilot_id and args.annotator and is_session):
             raise SystemExit("Pilot mode needs a session folder plus --pilot, --pilot-id and --annotator.")
         pilot_mod.validate_ids(args.pilot_id, args.annotator)
+        meta = load_session(path)
+        if len(meta["devices"]) > 1 and timeline(path, meta)[0] == "raw":
+            raise SystemExit(f"{path.name} is not aligned: run `python -m tools.align {args.path}` first.\n"
+                             "The pilot's vad.json, flags and timestamps only mean something on the aligned timeline.")
+        missing = [f for f in ("vad.json", "draft.json") if not (args.pilot / args.pilot_id / f).is_file()]
+        if missing:
+            raise SystemExit(f"Missing in {args.pilot / args.pilot_id}: {', '.join(missing)}.\n"
+                             "  vad.json:   python -m corpus vad session.json -o <that folder>/vad.json  (near-field files = aligned/<device>.wav)\n"
+                             "  draft.json: the ASR first draft on the merged VAD turns, made before any edit (see tools/pilot.py).")
         overlap, validate = pilot_mod.import_corpus(args.corpus)
         pilot = pilot_mod.Pilot(args.pilot.resolve(), args.pilot_id, args.annotator, args.second)
 

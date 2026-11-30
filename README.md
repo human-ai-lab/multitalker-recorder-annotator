@@ -364,7 +364,10 @@ python -m corpus pilot-report PILOT --speakers 30             # (HAI001 repo)
 ```
 
 `--corpus /path/to/HAI001-dataset` says where the `corpus` package is (default: `../HAI001-dataset`). The speaker ids
-in `vad.json` must match the iPads' device names or participant IDs.
+in `vad.json` must match the iPads' device names or participant IDs. Run `python -m tools.align` first (pilot mode
+refuses an unaligned session with several devices) and point `recordings.near` of the session JSON at the tool's
+`aligned/<device>.wav`, so the VAD flags and the page's timeline are the same. Both `vad.json` and `draft.json` must
+exist before the page starts.
 
 - **Segmentation review**: the page starts on the *flagged queue*: turns that contain a VAD segment flagged
   `crosstalk_suspect`. Fix the edges, delete false speech, add missed speech, then **✓ Reviewed, next** (`R`).
