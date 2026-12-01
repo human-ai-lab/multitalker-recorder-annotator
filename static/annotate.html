@@ -26,6 +26,19 @@
   <div id="banner" class="banner" hidden></div>
   <div id="hint" class="banner info" hidden></div>
 
+  <!-- pilot mode only (tools/pilot.py): the three tasks, the timer for timelog.csv, task tools, QA -->
+  <div id="pilotBar" class="an-pilot" hidden>
+    <div class="seg" id="pTasks"></div>
+    <span class="an-timer"><b id="pClock">0:00</b>
+      <button class="small" id="pStart">Start</button>
+      <button class="ghost small" id="pStop" disabled title="Write this block to timelog.csv and reset the timer">Stop &amp; log</button></span>
+    <label class="an-check" title="The first 30 min of annotator work on the first session is training: not logged"><input type="checkbox" id="pTrain"> Training (not logged)</label>
+    <input id="pNote" placeholder="note for the log (optional)" maxlength="200">
+    <span id="pLogged" class="muted"></span>
+    <div id="pTools" class="an-ptools"></div>
+  </div>
+  <div id="qaPanel" class="an-qa" hidden></div>
+
   <div class="an-bar">
     <button id="play" class="small an-play" title="Play / pause (Space)">▶</button>
     <span id="clock" class="an-clock">0:00.0</span>
@@ -76,6 +89,8 @@
     <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Back / forward 2 s (with <kbd>Shift</kbd>: 0.5 s)</dd>
     <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Previous / next segment</dd>
     <dt><kbd>Enter</kbd></dt><dd>Type in the selected segment</dd>
+    <dt><kbd>R</kbd></dt><dd>Pilot mode: mark the selected flagged turn reviewed</dd>
+    <dt><kbd>Alt</kbd>+<kbd>F</kbd> / <kbd>Alt</kbd>+<kbd>B</kbd></dt><dd>Pilot mode: wrap the selection in (F …) filler / (B …) backchannel</dd>
     <dt><kbd>S</kbd></dt><dd>Split the selected segment at the playhead</dd>
     <dt><kbd>M</kbd></dt><dd>Merge it with the next one of the same speaker</dd>
     <dt><kbd>1</kbd> … <kbd>8</kbd></dt><dd>Set its emotion: Neutral, Happy, Sad, … in the order of the list in each row</dd>

@@ -1,8 +1,9 @@
-# ipad-multitalker-recorder
+# multitalker-recorder-annotator
 
 A self-hosted web app that records several iPads at the same time and keeps them in sync. Each iPad opens a
 web page and records raw audio; one admin phone or laptop starts and stops everything. Everything stays on
-your own machine.
+your own machine. It is intended to work with data in [human-ai-lab/HAI001-dataset](https://github.com/human-ai-lab/HAI001-dataset), 
+but can be used for any multi-speaker recording.  
 
 - **Record**: raw 24-bit audio per iPad (echo cancellation, noise suppression and auto-gain are off),
   uploaded live to your laptop, with a local retry if Wi-Fi drops.
@@ -350,13 +351,53 @@ To see the drafted よみ and romaji for a sentence without opening the page:
 # kyou wa toukyou e ikimasu.
 ```
 
+## Pilot mode (three tasks, for the HAI001 pilot)
+
+The same page can run the pilot's annotation tasks (segmentation review, transcription, QA) on top of the files
+of the HAI001-dataset `corpus` package, instead of the four-line Japanese editor:
+
+```bash
+python -m corpus vad session.json -o PILOT/P1/vad.json        # segments + crosstalk_suspect flags (HAI001 repo)
+# put the ASR first draft, made before anyone edits, in PILOT/P1/draft.json (never written by this tool)
+.venv/bin/python -m tools.annotate recordings/<session> --pilot PILOT --pilot-id P1 --annotator r1
+.venv/bin/python -m tools.annotate recordings/<session> --pilot PILOT --pilot-id P2 --annotator r2 --second
+python -m corpus pilot-report PILOT --speakers 30             # (HAI001 repo)
+```
+
+`--corpus /path/to/HAI001-dataset` says where the `corpus` package is (default: `../HAI001-dataset`). The speaker ids
+in `vad.json` must match the iPads' device names or participant IDs. Run `python -m tools.align` first (pilot mode
+refuses an unaligned session with several devices) and point `recordings.near` of the session JSON at the tool's
+`aligned/<device>.wav`, so the VAD flags and the page's timeline are the same. Both `vad.json` and `draft.json` must
+exist before the page starts. The page starts only if every speaker has a device and every device has its aligned
+audio (otherwise turns would be left out of the export). One server serves one recording: the others cannot be
+opened or saved while it runs.
+
+- **Segmentation review**: the page starts on the *flagged queue*: turns that contain a VAD segment flagged
+  `crosstalk_suspect`. Fix the edges, delete false speech, add missed speech, then **✓ Reviewed, next** (`R`).
+- **Transcription**: one text line per turn, starting from `draft.json`. **(F …)**, **(B …)** (Alt+F / Alt+B wrap the
+  selection), **(LAUGH)**, **(NOISE)** and **(?)** insert the tags `corpus.text` knows.
+- **QA**: saves what the page shows, then runs `corpus validate` on it and lists the problems; click one to jump to the turn.
+  If the save did not go through, nothing is checked.
+- **Timer**: pick a task, Start / Pause / **Stop & log**. A block is appended to `PILOT/timelog.csv` as
+  `annotator,session_id,task,minutes,note`. Changing task stops and logs the running block. **Training** blocks are not logged.
+  A block the server did not accept (offline, slow) is kept in the browser and sent again at the next stop or reload;
+  a resent block is never written twice.
+- Yomigana, pitch, romaji and emotions are hidden and not exported (HAI001's emotion is a self-report).
+
+Each annotator has their own working file (`PILOT/P1/work_r1.json`), so a second annotator never sees the first one's
+work. Every save rewrites `final.json` (or `final_b.json` with `--second`) as session JSON with `overlap` and
+`overlap_with` derived from the timestamps by `corpus.overlap`. Default mode (no `--pilot`) is unchanged.
+
+Known limits: turns are the draft's turns (VAD segments merged across gaps up to 1 s), so the gaps inside a turn count
+as speech in `final.json` and lower the VAD recall that `pilot-report` prints; `language` is always `ja` with no spans.
+
 ## Project layout
 
 ```
 server.py        FastAPI + WebSocket server: receives audio, runs sessions
 static/          recorder page (/record), admin page (/control), transcription page (/annotate), shared assets
 tools/           post-processing: align, combine, draft_rttm, utterances, ai_transcript;
-                 transcription: annotate (page backend), reading (よみがな and romaji drafts);
+                 transcription: annotate (page backend), reading (よみがな and romaji drafts), pilot (pilot mode);
                  loopback.py records an AI agent running on a laptop
 ai_bridge/       AI agent API bridge (OpenAI Realtime, Gemini Live adapters)
 ai_agents.json   AI agent models, voices and instructions
