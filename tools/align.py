@@ -161,6 +161,9 @@ def main() -> None:
     ap.add_argument("--min-conf", type=float, default=0.08, help="min normalised correlation (0-1) to accept a chirp")
     ap.add_argument("--tol", type=float, default=3.0,
                     help="search +/- this many seconds around the chirp time expected from session timestamps")
+    ap.add_argument("--server-clock", action="store_true",
+                    help="when no chirp is audible on the reference, align every device by the server timestamps of its "
+                         "first sample alone (accuracy roughly 20-100 ms, no drift correction)")
     ap.add_argument("--no-combine", action="store_true", help="don't write combined.wav / mix_mono.wav")
     args = ap.parse_args()
 
@@ -205,6 +208,12 @@ def main() -> None:
         print(f"  {key:8s} start={fmt('start')}  end={fmt('end')}  len={dur:.1f}s")
 
     r = det[ref]
+    if r["start"] is None and args.server_clock:
+        t0r = devs[ref].get("first_sample_server_ms")
+        if t0r is None or "start" not in chirp_ms:
+            raise SystemExit("--server-clock needs first_sample_server_ms on the reference and a start chirp time in session.json.")
+        r["start"] = int(round((chirp_ms["start"] - t0r) / 1000 * r["sr"]))   # only a common origin; the offsets come from the clocks
+        warnings.append(f"no chirp used: every track is placed by the server clock alone (+-20-100 ms), origin = expected chirp time on '{ref}'")
     if r["start"] is None:
         raise SystemExit("\n".join(["", "WARNINGS:", *[f"  ! {w}" for w in warnings], "",
                                    f"Cannot align: start chirp not found on reference '{ref}'. "
