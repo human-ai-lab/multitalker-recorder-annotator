@@ -358,7 +358,11 @@ of the HAI001-dataset `corpus` package, instead of the four-line Japanese editor
 
 ```bash
 python -m corpus vad session.json -o PILOT/P1/vad.json        # segments + crosstalk_suspect flags (HAI001 repo)
-# put the ASR first draft, made before anyone edits, in PILOT/P1/draft.json (never written by this tool)
+# ASR first draft. One-time setup for either engine: uv pip install -p .venv -r requirements-ai.txt
+# ASR first draft (faster-whisper) on the merged turns, written once to PILOT/P1/draft.json before anyone edits:
+.venv/bin/python -m tools.asr_draft recordings/<session> --pilot PILOT --pilot-id P1 --model large-v3 --language ja
+# or, Japanese only, no GPU, ~15x faster: the sherox toolkit's (github.com/bagustris/sherox, expected at ../sherox) NeMo Parakeet CTC (sherpa-onnx is in requirements-ai.txt):
+.venv/bin/python -m tools.asr_draft recordings/<session> --pilot PILOT --pilot-id P1 --engine sherox
 .venv/bin/python -m tools.annotate recordings/<session> --pilot PILOT --pilot-id P1 --annotator r1
 .venv/bin/python -m tools.annotate recordings/<session> --pilot PILOT --pilot-id P2 --annotator r2 --second
 python -m corpus pilot-report PILOT --speakers 30             # (HAI001 repo)

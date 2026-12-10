@@ -161,6 +161,9 @@ def main() -> None:
     ap.add_argument("--min-conf", type=float, default=0.08, help="min normalised correlation (0-1) to accept a chirp")
     ap.add_argument("--tol", type=float, default=3.0,
                     help="search +/- this many seconds around the chirp time expected from session timestamps")
+    ap.add_argument("--server-clock", action="store_true",
+                    help="when no chirp is audible on the reference, align every device by the server timestamps of its "
+                         "first sample alone (accuracy roughly 20-100 ms, no drift correction)")
     ap.add_argument("--no-combine", action="store_true", help="don't write combined.wav / mix_mono.wav")
     args = ap.parse_args()
 
@@ -205,6 +208,19 @@ def main() -> None:
         print(f"  {key:8s} start={fmt('start')}  end={fmt('end')}  len={dur:.1f}s")
 
     r = det[ref]
+    # Clock-only mode: the reference has no audible start chirp and --server-clock was given. Then NO chirp (start or end) of any
+    # device is used: every track is placed by the server timestamp of its first sample, at its nominal sample rate. The synthetic
+    # origin below is only a common reference point (the expected chirp time on the reference); it is never mixed with detected chirps.
+    clock_only = r["start"] is None and args.server_clock
+    if clock_only:
+        t0r = devs[ref].get("first_sample_server_ms")
+        if t0r is None or "start" not in chirp_ms:
+            raise SystemExit("--server-clock needs first_sample_server_ms on the reference and a start chirp time in session.json.")
+        for d_ in det.values():
+            d_["start"] = d_["end"] = None
+        r["start"] = int(round((chirp_ms["start"] - t0r) / 1000 * r["sr"]))
+        warnings.append(f"no chirp used: every track is placed by the server clock alone (+-20-100 ms, no drift correction), "
+                        f"origin = expected chirp time on '{ref}'")
     if r["start"] is None:
         raise SystemExit("\n".join(["", "WARNINGS:", *[f"  ! {w}" for w in warnings], "",
                                    f"Cannot align: start chirp not found on reference '{ref}'. "
@@ -218,7 +234,7 @@ def main() -> None:
         method = []
         if d["start"] is not None:
             start_i = d["start"]
-            method.append("start-chirp")
+            method.append("server-clock origin" if clock_only else "start-chirp")
         else:
             # Fallback: coarse server-clock timestamps (±tens of ms).
             t0 = devs[key].get("first_sample_server_ms")
@@ -228,7 +244,7 @@ def main() -> None:
                 continue
             start_i = r["start"] / r["sr"] * d["sr"] - (t0 - t0_ref) / 1000 * d["sr"]
             method.append("server-clock")
-        if d["start"] is not None and d["end"] is not None and r["end"] is not None:
+        if not clock_only and d["start"] is not None and d["end"] is not None and r["end"] is not None:
             rate_i = (d["end"] - d["start"]) / ((r["end"] - r["start"]) / r["sr"])  # device samples per ref second
             method.append("end-chirp drift")
         else:
@@ -240,13 +256,21 @@ def main() -> None:
                      "drift_ppm": (rate_i / d["sr"] - 1) * 1e6,
                      "out_len": out0 + d["frames"] / rate_i * sr_out}
 
+    # A skipped device must not keep an aligned WAV from an earlier run: annotate / asr_draft would take it for current audio.
+    out_dir = sdir / "aligned"
+    for key in devs:
+        if key not in plan:
+            for stale in (out_dir / f"{key}.wav", out_dir / f"{key}_mic.wav"):
+                if stale.exists():
+                    stale.unlink()
+                    warnings.append(f"{key}: skipped, so the old {stale.name} from an earlier run was removed")
+
     # common window: from the latest device start to the earliest device end
     t_lo = max(0.0, max(p["out0"] for p in plan.values()))
     t_hi = min(p["out_len"] for p in plan.values())
     L = int(t_hi - t_lo)
 
     # ---- 3. resample + shift ----
-    out_dir = sdir / "aligned"
     out_dir.mkdir(exist_ok=True)
     for key, p in plan.items():
         d, info = devs[key], sf.info(str(sdir / devs[key]["wav_file"]))
